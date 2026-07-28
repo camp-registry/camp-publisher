@@ -70,17 +70,17 @@ async function publish(request, env) {
     return json(400, { ok: false, code: "bad-request", message: "Body must be JSON." });
   }
 
+  // Entry reads go through the contents API as the App, not the raw
+  // CDN: API reads are fresh (raw caches ~5 min, so a just-merged
+  // claim would be briefly invisible), work against a private
+  // rehearsal index, and spend the App's own rate limit.
+  const token = await installationToken(env);
   const verdict = await verifyPublishRequest(payload, {
     getKey: providerKeys,
     fetchEntry: async (component) => {
       const type = component.split("_")[0];
-      const resp = await fetch(
-        `https://raw.githubusercontent.com/${env.INDEX_REPO}/main/plugins/${type}/${component}.yml`,
-        { headers: { "User-Agent": "camp-publisher" } },
-      );
-      if (resp.status === 404) return null;
-      if (!resp.ok) throw new Error(`entry fetch: HTTP ${resp.status}`);
-      return await resp.text();
+      const file = await getFile(env, token, `plugins/${type}/${component}.yml`, "main");
+      return file === null ? null : file.text;
     },
   });
   if (!verdict.ok) {
@@ -94,7 +94,6 @@ async function publish(request, env) {
   const { component, tag, record } = payload;
   const entryPath = `plugins/${component.split("_")[0]}/${component}.yml`;
   const title = `${component}: release ${tag}`;
-  const token = await installationToken(env);
 
   // Rolling per-component branch (#13): base on current main when new,
   // append on top when a release PR is already open.
