@@ -11,3 +11,14 @@ INSTALLATION_ID = "149658159"
 # The index this service publishes to. Point at a scratch repo for
 # rehearsal; camp-registry/camp-index in production.
 INDEX_REPO = "camp-registry/camp-index"
+
+# Rehearsal deployment: a separate Worker (camp-publisher-rehearsal)
+# publishing to a PRIVATE scratch index in the org (added temporarily
+# to the App installation's selected repos, removed after rehearsal).
+# Production camp-index is untouched by this config.
+[env.rehearsal]
+name = "camp-publisher-rehearsal"
+[env.rehearsal.vars]
+APP_ID = "4417753"
+INSTALLATION_ID = "149658159"
+INDEX_REPO = "camp-registry/camp-index-rehearsal"
