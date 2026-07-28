@@ -1,0 +1,86 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { load } from "js-yaml";
+import { appendRelease, cleanRecord, releaseAuthor } from "../src/release.js";
+
+const ENTRY = `component: logstore_xapi
+source: https://github.com/davidpesce/moodle-logstore_xapi
+source-repo-id: 36794007
+maintainers:
+- name: David Pesce
+  github: davidpesce
+tier: 2
+releases:
+- version: 5.1.0
+  tag: v5.1.0
+  commit: 247d9aef1c49fc8331ce3cb3486ec312516d3654
+  moodle-version: 2026072001
+  supported-moodle:
+  - '5.0'
+  zip-sha256: ${"e".repeat(64)}
+  published: '2026-07-21T20:29:40Z'
+license: GPL-3.0
+`;
+
+const RECORD = {
+  version: "5.2.0",
+  tag: "v5.2.0",
+  commit: "a".repeat(40),
+  "moodle-version": 2026072800,
+  "supported-moodle": ["5.0", "5.1"],
+  "zip-sha256": "b".repeat(64),
+  published: "2026-07-28T20:00:00Z",
+  released: "2026-07-28T19:00:00Z",
+};
+
+test("append preserves existing content and adds exactly one release", () => {
+  const out = appendRelease(ENTRY, RECORD);
+  const entry = load(out);
+  assert.equal(entry.releases.length, 2);
+  assert.equal(entry.releases[1].tag, "v5.2.0");
+  assert.equal(entry.releases[0].tag, "v5.1.0");
+  assert.equal(entry["source-repo-id"], 36794007);
+  assert.equal(entry.license, "GPL-3.0");
+});
+
+test("output uses the Python toolchain's unindented list style", () => {
+  const out = appendRelease(ENTRY, RECORD);
+  assert.match(out, /\nreleases:\n- version:/);
+  assert.doesNotMatch(out, /\nreleases:\n {2}- version:/);
+});
+
+test("duplicate tag in THIS text returns null (rolling-branch dedup)", () => {
+  const out = appendRelease(ENTRY, { ...RECORD, tag: "v5.1.0" });
+  assert.equal(out, null);
+});
+
+test("unknown record keys are dropped, known order preserved", () => {
+  const clean = cleanRecord({ ...RECORD, evil: "x", tier: 3, maintainers: [] });
+  assert.deepEqual(Object.keys(clean), [
+    "version", "tag", "commit", "moodle-version", "supported-moodle",
+    "zip-sha256", "published", "released",
+  ]);
+});
+
+test("record cannot touch anything but releases", () => {
+  const out = appendRelease(ENTRY, { ...RECORD, tier: 3 });
+  const entry = load(out);
+  assert.equal(entry.tier, 2);
+  assert.equal(entry.releases[1].tier, undefined);
+});
+
+test("release author: github maintainer gets noreply identity", () => {
+  const entry = load(ENTRY);
+  assert.deepEqual(releaseAuthor(entry), {
+    name: "David Pesce",
+    email: "davidpesce@users.noreply.github.com",
+  });
+});
+
+test("release author: gitlab-only maintainer falls back to registry email", () => {
+  const author = releaseAuthor({ maintainers: [{ gitlab: "moodle-local_mail" }] });
+  assert.deepEqual(author, {
+    name: "moodle-local_mail",
+    email: "noreply@camp-registry.org",
+  });
+});

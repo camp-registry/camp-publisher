@@ -1,0 +1,159 @@
+// camp-publisher: the publish service (camp-index#66).
+//
+// POST /publish  { token, component, tag, record }
+//   -> 200 { ok: true, pr, branch }
+//   -> 4xx { ok: false, code, message }   (codes in src/verify.js)
+// GET /healthz -> 200
+//
+// The service holds the only credential in the flow, scoped to opening
+// release PRs on camp-index. Authors hold nothing. index-pr rebuilds
+// and verifies every PR from the public tag; merges stay human.
+
+import { createRemoteJWKSet } from "jose";
+import { load } from "js-yaml";
+import { verifyPublishRequest, PROVIDERS } from "./verify.js";
+import { appendRelease, releaseAuthor } from "./release.js";
+import {
+  installationToken,
+  getBranchSha,
+  createBranch,
+  getFile,
+  putFile,
+  findOpenPr,
+  createPr,
+} from "./github.js";
+
+const MAX_BODY = 100_000;
+
+const STATUS = {
+  "bad-request": 400,
+  "unknown-issuer": 401,
+  "invalid-token": 401,
+  "expired-token": 401,
+  "audience-mismatch": 401,
+  "ref-not-tag": 422,
+  "tag-mismatch": 422,
+  "payload-mismatch": 422,
+  "source-not-public": 403,
+  "not-claimed": 403,
+  "provider-mismatch": 403,
+  "not-listed-source": 403,
+  "source-moved": 403,
+  "unknown-component": 404,
+  "tag-already-published": 409,
+};
+
+// One remote JWKS per provider, cached across requests in the isolate.
+const jwksCache = new Map();
+function providerKeys(provider) {
+  if (!jwksCache.has(provider.jwks)) {
+    jwksCache.set(provider.jwks, createRemoteJWKSet(new URL(provider.jwks)));
+  }
+  return jwksCache.get(provider.jwks);
+}
+
+function json(status, body) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+async function publish(request, env) {
+  if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY) {
+    return json(413, { ok: false, code: "bad-request", message: "Request too large." });
+  }
+  let payload;
+  try {
+    payload = await request.json();
+  } catch {
+    return json(400, { ok: false, code: "bad-request", message: "Body must be JSON." });
+  }
+
+  const verdict = await verifyPublishRequest(payload, {
+    getKey: providerKeys,
+    fetchEntry: async (component) => {
+      const type = component.split("_")[0];
+      const resp = await fetch(
+        `https://raw.githubusercontent.com/${env.INDEX_REPO}/main/plugins/${type}/${component}.yml`,
+        { headers: { "User-Agent": "camp-publisher" } },
+      );
+      if (resp.status === 404) return null;
+      if (!resp.ok) throw new Error(`entry fetch: HTTP ${resp.status}`);
+      return await resp.text();
+    },
+  });
+  if (!verdict.ok) {
+    return json(STATUS[verdict.code] ?? 400, {
+      ok: false,
+      code: verdict.code,
+      message: verdict.message,
+    });
+  }
+
+  const { component, tag, record } = payload;
+  const entryPath = `plugins/${component.split("_")[0]}/${component}.yml`;
+  const title = `${component}: release ${tag}`;
+  const token = await installationToken(env);
+
+  // Rolling per-component branch (#13): base on current main when new,
+  // append on top when a release PR is already open.
+  const branch = verdict.branch;
+  let branchSha = await getBranchSha(env, token, branch);
+  if (branchSha === null) {
+    const mainSha = await getBranchSha(env, token, "main");
+    await createBranch(env, token, branch, mainSha);
+  }
+
+  const file = await getFile(env, token, entryPath, branch);
+  if (file === null) {
+    return json(500, { ok: false, code: "internal", message: "Entry vanished between verification and write." });
+  }
+  const updated = appendRelease(file.text, record);
+  if (updated === null) {
+    return json(409, {
+      ok: false,
+      code: "tag-already-published",
+      message: "This tag is already queued on the open release PR.",
+    });
+  }
+
+  // The release act stays attributed to its author: maintainer as git
+  // author, the App as committer.
+  const entry = load(file.text);
+  await putFile(env, token, entryPath, branch, updated, file.sha, title,
+    releaseAuthor(entry));
+
+  let pr = await findOpenPr(env, token, branch);
+  if (!pr) {
+    pr = await createPr(env, token, branch, title,
+      `Automated release PR via OIDC trusted publishing (camp-index#66) ` +
+      `from ${entry.source} @ ${tag}.\n` +
+      `camp CI will independently rebuild the artifact from the tag and ` +
+      `verify the recorded hashes before this can merge.`);
+  }
+  return json(200, { ok: true, pr: pr.html_url, branch });
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === "/healthz") {
+      return json(200, { ok: true, service: "camp-publisher" });
+    }
+    if (url.pathname === "/publish") {
+      if (request.method !== "POST") {
+        return json(405, { ok: false, code: "bad-request", message: "POST only." });
+      }
+      try {
+        return await publish(request, env);
+      } catch (err) {
+        // Internal errors say nothing about internals; the author retries
+        // or falls back to the PAT path.
+        console.error(err.stack ?? String(err));
+        return json(500, { ok: false, code: "internal", message: "Internal error; try again or use the PAT fallback." });
+      }
+    }
+    return json(404, { ok: false, code: "bad-request", message: "Unknown path." });
+  },
+};

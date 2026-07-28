@@ -1,0 +1,58 @@
+// Append one release record to an entry file. The write surface of the
+// whole service is exactly this function: authors send a record, never
+// an entry file, so publishing cannot mechanically touch anything but
+// the releases ledger. index-pr's append-only check and full rebuild
+// remain the real gate; this just refuses to be a vehicle for more.
+
+import { load, dump } from "js-yaml";
+
+// Schema order of a release record (index-entry.schema.json). Unknown
+// keys are dropped, not rejected: the record is untrusted input and
+// index-pr re-verifies content; shape policing here is hygiene.
+const RECORD_KEYS = [
+  "version",
+  "tag",
+  "commit",
+  "moodle-version",
+  "supported-moodle",
+  "php-min",
+  "zip-sha256",
+  "listing-sha256",
+  "published",
+  "released",
+];
+
+export function cleanRecord(record) {
+  const clean = {};
+  for (const key of RECORD_KEYS) {
+    if (record[key] !== undefined) clean[key] = record[key];
+  }
+  return clean;
+}
+
+/**
+ * @returns {string|null} the updated YAML text, or null when the tag is
+ * already present in this text's ledger (the branch may hold releases
+ * main does not have yet — the rolling-PR case).
+ */
+export function appendRelease(entryText, record) {
+  const entry = load(entryText);
+  const clean = cleanRecord(record);
+  const releases = entry.releases ?? [];
+  if (releases.some((r) => r?.tag === clean.tag)) return null;
+  entry.releases = [...releases, clean];
+  // Match the Python toolchain's style (yaml.safe_dump sort_keys=False):
+  // unindented block lists, 80-column folding.
+  return dump(entry, { sortKeys: false, noArrayIndent: true, lineWidth: 80 });
+}
+
+/** Commit author for the release act: the entry's first maintainer, so
+ * the act stays attributed to its author (the App is the committer). */
+export function releaseAuthor(entry) {
+  const m = (entry.maintainers ?? [])[0] ?? {};
+  const name = m.name || m.github || m.gitlab || "camp maintainer";
+  const email = m.github
+    ? `${m.github}@users.noreply.github.com`
+    : "noreply@camp-registry.org";
+  return { name, email };
+}

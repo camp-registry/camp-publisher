@@ -1,0 +1,13 @@
+# camp-publisher — the publish service (camp-index#66).
+# Secrets (set via `wrangler secret put`, never in this file):
+#   APP_PRIVATE_KEY   the GitHub App's private key, PKCS8 PEM
+name = "camp-publisher"
+main = "src/worker.js"
+compatibility_date = "2026-07-01"
+
+[vars]
+APP_ID = "4417753"
+INSTALLATION_ID = "149658159"
+# The index this service publishes to. Point at a scratch repo for
+# rehearsal; camp-registry/camp-index in production.
+INDEX_REPO = "camp-registry/camp-index"

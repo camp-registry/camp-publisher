@@ -1,0 +1,19 @@
+{
+  "name": "camp-publisher",
+  "version": "0.1.0",
+  "private": true,
+  "description": "camp's OIDC trusted-publishing service: verifies CI identity tokens and opens release PRs on camp-index (camp-index#66)",
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev"
+  },
+  "dependencies": {
+    "jose": "^5.9.6",
+    "js-yaml": "^4.1.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.114.0"
+  }
+}
