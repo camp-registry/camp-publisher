@@ -41,6 +41,11 @@ export function appendRelease(entryText, record) {
   const releases = entry.releases ?? [];
   if (releases.some((r) => r?.tag === clean.tag)) return null;
   entry.releases = [...releases, clean];
+  // A verified release is what makes a plugin tier 2 (index-entry
+  // schema; RFC §4.4): the first release of a claimed entry carries the
+  // 1 -> 2 transition in the same PR, exactly as `camp release` writes
+  // it in the author-side flow. Tier 2/3 entries are left alone.
+  if (entry.tier === 1) entry.tier = 2;
   // Match the Python toolchain's style (yaml.safe_dump sort_keys=False):
   // unindented block lists, 80-column folding.
   return dump(entry, { sortKeys: false, noArrayIndent: true, lineWidth: 80 });

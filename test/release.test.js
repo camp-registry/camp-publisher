@@ -69,6 +69,19 @@ test("record cannot touch anything but releases", () => {
   assert.equal(entry.releases[1].tier, undefined);
 });
 
+test("first release of a claimed entry carries the tier 1 -> 2 transition", () => {
+  const tier1 = ENTRY.replace("tier: 2", "tier: 1").replace(/- version: 5[\s\S]*?published: '2026-07-21T20:29:40Z'\n/, "");
+  const out = appendRelease(tier1.replace("releases:\n", "releases: []\n"), RECORD);
+  const entry = load(out);
+  assert.equal(entry.tier, 2);
+  assert.equal(entry.releases.length, 1);
+});
+
+test("tier 3 entries are left alone on append", () => {
+  const out = appendRelease(ENTRY.replace("tier: 2", "tier: 3"), RECORD);
+  assert.equal(load(out).tier, 3);
+});
+
 test("release author: github maintainer gets noreply identity", () => {
   const entry = load(ENTRY);
   assert.deepEqual(releaseAuthor(entry), {
