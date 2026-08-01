@@ -12,11 +12,12 @@
 import { createRemoteJWKSet } from "jose";
 import { load } from "js-yaml";
 import { verifyPublishRequest, PROVIDERS } from "./verify.js";
-import { appendRelease, releaseAuthor } from "./release.js";
+import { appendRelease, ensureReleaseBranch, releaseAuthor } from "./release.js";
 import {
   installationToken,
   getBranchSha,
   createBranch,
+  forceBranch,
   getFile,
   putFile,
   findOpenPr,
@@ -96,13 +97,17 @@ async function publish(request, env) {
   const title = `${component}: release ${tag}`;
 
   // Rolling per-component branch (#13): base on current main when new,
-  // append on top when a release PR is already open.
+  // append on top only while a release PR is OPEN. A branch that
+  // survived its merged PR is force-reset to main first — appending to
+  // it would stack this release on a stale pre-merge base and open a
+  // PR born CONFLICTING, with index-pr unable to run (camp-index#176).
   const branch = verdict.branch;
-  let branchSha = await getBranchSha(env, token, branch);
-  if (branchSha === null) {
-    const mainSha = await getBranchSha(env, token, "main");
-    await createBranch(env, token, branch, mainSha);
-  }
+  let pr = await ensureReleaseBranch(branch, {
+    getBranchSha: (b) => getBranchSha(env, token, b),
+    findOpenPr: (b) => findOpenPr(env, token, b),
+    createBranch: (b, sha) => createBranch(env, token, b, sha),
+    forceBranch: (b, sha) => forceBranch(env, token, b, sha),
+  });
 
   const file = await getFile(env, token, entryPath, branch);
   if (file === null) {
@@ -123,7 +128,6 @@ async function publish(request, env) {
   await putFile(env, token, entryPath, branch, updated, file.sha, title,
     releaseAuthor(entry));
 
-  let pr = await findOpenPr(env, token, branch);
   if (!pr) {
     pr = await createPr(env, token, branch, title,
       `Automated release PR via OIDC trusted publishing (camp-index#66) ` +

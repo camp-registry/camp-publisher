@@ -64,6 +64,15 @@ export async function createBranch(env, token, branch, fromSha) {
   if (!resp.ok) throw new Error(`create branch ${branch}: HTTP ${resp.status}`);
 }
 
+export async function forceBranch(env, token, branch, sha) {
+  const resp = await gh(
+    `/repos/${env.INDEX_REPO}/git/refs/${encodeURIComponent(`heads/${branch}`)}`,
+    token,
+    { method: "PATCH", body: JSON.stringify({ sha, force: true }) },
+  );
+  if (!resp.ok) throw new Error(`reset branch ${branch}: HTTP ${resp.status}`);
+}
+
 export async function getFile(env, token, path, ref) {
   const resp = await gh(
     `/repos/${env.INDEX_REPO}/contents/${path}?ref=${encodeURIComponent(ref)}`,

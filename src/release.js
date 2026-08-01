@@ -16,6 +16,7 @@ const RECORD_KEYS = [
   "moodle-version",
   "supported-moodle",
   "php-min",
+  "dependencies",
   "zip-sha256",
   "listing-sha256",
   "published",
@@ -49,6 +50,36 @@ export function appendRelease(entryText, record) {
   // Match the Python toolchain's style (yaml.safe_dump sort_keys=False):
   // unindented block lists, 80-column folding.
   return dump(entry, { sortKeys: false, noArrayIndent: true, lineWidth: 80 });
+}
+
+/**
+ * Rolling-branch lifecycle (camp-index#66, rolling PR per camp-tools#13).
+ * A release branch may survive its merged PR (merges rewrite the SHA, so
+ * the branch is never "merged" in git's eyes and nothing deletes it); a
+ * later release appended onto that survivor sits on a stale pre-merge
+ * base, duplicates the already-merged record, and opens a PR that is
+ * CONFLICTING on arrival — which also blocks index-pr from ever running
+ * (no test-merge ref). Decide by the open PR, not branch existence:
+ *
+ *   no branch            -> create from main            (fresh PR later)
+ *   branch + open PR     -> append on top               (the rolling case)
+ *   branch, no open PR   -> force-reset to main first   (stale survivor)
+ *
+ * ops: { getBranchSha(branch), findOpenPr(branch),
+ *        createBranch(branch, sha), forceBranch(branch, sha) }
+ * @returns the open PR to keep appending to, or null when the caller
+ * should open a fresh one after its write.
+ */
+export async function ensureReleaseBranch(branch, ops) {
+  const branchSha = await ops.getBranchSha(branch);
+  if (branchSha === null) {
+    await ops.createBranch(branch, await ops.getBranchSha("main"));
+    return null;
+  }
+  const pr = await ops.findOpenPr(branch);
+  if (pr) return pr;
+  await ops.forceBranch(branch, await ops.getBranchSha("main"));
+  return null;
 }
 
 /** Commit author for the release act: the entry's first maintainer, so

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { load } from "js-yaml";
-import { appendRelease, cleanRecord, releaseAuthor } from "../src/release.js";
+import { appendRelease, cleanRecord, ensureReleaseBranch, releaseAuthor } from "../src/release.js";
 
 const ENTRY = `component: logstore_xapi
 source: https://github.com/davidpesce/moodle-logstore_xapi
@@ -96,4 +96,55 @@ test("release author: gitlab-only maintainer falls back to registry email", () =
     name: "moodle-local_mail",
     email: "noreply@camp-registry.org",
   });
+});
+
+test("cleanRecord keeps dependencies (camp-tools#20 records)", () => {
+  const clean = cleanRecord({
+    ...RECORD,
+    dependencies: { mod_forum: 2024042200, local_helper: "any" },
+  });
+  assert.deepEqual(clean.dependencies,
+    { mod_forum: 2024042200, local_helper: "any" });
+  const text = appendRelease(ENTRY, {
+    ...RECORD, dependencies: { mod_forum: 2024042200 },
+  });
+  assert.deepEqual(load(text).releases.at(-1).dependencies,
+    { mod_forum: 2024042200 });
+});
+
+// --- rolling-branch lifecycle (camp-index#176) -----------------------------
+
+function branchOps(state) {
+  const calls = [];
+  return {
+    calls,
+    ops: {
+      getBranchSha: async (b) => (b === "main" ? "mainsha" : state.branchSha),
+      findOpenPr: async () => state.openPr,
+      createBranch: async (b, sha) => calls.push(["create", b, sha]),
+      forceBranch: async (b, sha) => calls.push(["force", b, sha]),
+    },
+  };
+}
+
+test("no branch: created from main, fresh PR wanted", async () => {
+  const { calls, ops } = branchOps({ branchSha: null, openPr: null });
+  const pr = await ensureReleaseBranch("release-request/mod_x", ops);
+  assert.equal(pr, null);
+  assert.deepEqual(calls, [["create", "release-request/mod_x", "mainsha"]]);
+});
+
+test("branch with open PR: append untouched (the rolling case)", async () => {
+  const open = { number: 42 };
+  const { calls, ops } = branchOps({ branchSha: "oldsha", openPr: open });
+  const pr = await ensureReleaseBranch("release-request/mod_x", ops);
+  assert.equal(pr, open);
+  assert.deepEqual(calls, []);
+});
+
+test("stale survivor of a merged PR: force-reset to main (camp-index#176)", async () => {
+  const { calls, ops } = branchOps({ branchSha: "stalesha", openPr: null });
+  const pr = await ensureReleaseBranch("release-request/mod_x", ops);
+  assert.equal(pr, null);
+  assert.deepEqual(calls, [["force", "release-request/mod_x", "mainsha"]]);
 });
