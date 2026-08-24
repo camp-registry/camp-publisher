@@ -42,6 +42,7 @@ const STATUS = {
   "source-moved": 403,
   "unknown-component": 404,
   "tag-already-published": 409,
+  "duplicate-version": 409,
 };
 
 // One remote JWKS per provider, cached across requests in the isolate.
@@ -114,18 +115,28 @@ async function publish(request, env) {
     return json(500, { ok: false, code: "internal", message: "Entry vanished between verification and write." });
   }
   const updated = appendRelease(file.text, record);
-  if (updated === null) {
+  if (updated.refused === "tag-already-published") {
     return json(409, {
       ok: false,
       code: "tag-already-published",
       message: "This tag is already queued on the open release PR.",
     });
   }
+  if (updated.refused === "duplicate-version") {
+    return json(409, {
+      ok: false,
+      code: "duplicate-version",
+      message: "This version string already exists in the entry's release " +
+        "ledger. Release versions are permanently unique; a re-tag without " +
+        "a version.php bump usually causes this. Bump $plugin->version and " +
+        "$plugin->release, tag the new commit, and publish that instead.",
+    });
+  }
 
   // The release act stays attributed to its author: maintainer as git
   // author, the App as committer.
   const entry = load(file.text);
-  await putFile(env, token, entryPath, branch, updated, file.sha, title,
+  await putFile(env, token, entryPath, branch, updated.text, file.sha, title,
     releaseAuthor(entry));
 
   if (!pr) {

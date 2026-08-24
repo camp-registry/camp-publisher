@@ -35,7 +35,7 @@ const RECORD = {
 
 test("append preserves existing content and adds exactly one release", () => {
   const out = appendRelease(ENTRY, RECORD);
-  const entry = load(out);
+  const entry = load(out.text);
   assert.equal(entry.releases.length, 2);
   assert.equal(entry.releases[1].tag, "v5.2.0");
   assert.equal(entry.releases[0].tag, "v5.1.0");
@@ -45,13 +45,24 @@ test("append preserves existing content and adds exactly one release", () => {
 
 test("output uses the Python toolchain's unindented list style", () => {
   const out = appendRelease(ENTRY, RECORD);
-  assert.match(out, /\nreleases:\n- version:/);
-  assert.doesNotMatch(out, /\nreleases:\n {2}- version:/);
+  assert.match(out.text, /\nreleases:\n- version:/);
+  assert.doesNotMatch(out.text, /\nreleases:\n {2}- version:/);
 });
 
-test("duplicate tag in THIS text returns null (rolling-branch dedup)", () => {
-  const out = appendRelease(ENTRY, { ...RECORD, tag: "v5.1.0" });
-  assert.equal(out, null);
+test("duplicate tag in THIS text is refused (rolling-branch dedup)", () => {
+  const out = appendRelease(ENTRY, { ...RECORD, tag: "v5.1.0", version: "5.1.0" });
+  assert.deepEqual(out, { refused: "tag-already-published" });
+});
+
+test("same version at a DIFFERENT tag is refused (camp-publisher#3)", () => {
+  const out = appendRelease(ENTRY, { ...RECORD, tag: "v5.1.0-fix", version: "5.1.0" });
+  assert.deepEqual(out, { refused: "duplicate-version" });
+});
+
+test("version compare is type-loose: number 5.1 vs string '5.1'", () => {
+  const numeric = ENTRY.replace("- version: 5.1.0", "- version: 5.1");
+  const out = appendRelease(numeric, { ...RECORD, tag: "v5.1-b", version: "5.1" });
+  assert.deepEqual(out, { refused: "duplicate-version" });
 });
 
 test("unknown record keys are dropped, known order preserved", () => {
@@ -64,7 +75,7 @@ test("unknown record keys are dropped, known order preserved", () => {
 
 test("record cannot touch anything but releases", () => {
   const out = appendRelease(ENTRY, { ...RECORD, tier: 3 });
-  const entry = load(out);
+  const entry = load(out.text);
   assert.equal(entry.tier, 2);
   assert.equal(entry.releases[1].tier, undefined);
 });
@@ -72,14 +83,14 @@ test("record cannot touch anything but releases", () => {
 test("first release of a claimed entry carries the tier 1 -> 2 transition", () => {
   const tier1 = ENTRY.replace("tier: 2", "tier: 1").replace(/- version: 5[\s\S]*?published: '2026-07-21T20:29:40Z'\n/, "");
   const out = appendRelease(tier1.replace("releases:\n", "releases: []\n"), RECORD);
-  const entry = load(out);
+  const entry = load(out.text);
   assert.equal(entry.tier, 2);
   assert.equal(entry.releases.length, 1);
 });
 
 test("tier 3 entries are left alone on append", () => {
   const out = appendRelease(ENTRY.replace("tier: 2", "tier: 3"), RECORD);
-  assert.equal(load(out).tier, 3);
+  assert.equal(load(out.text).tier, 3);
 });
 
 test("release author: github maintainer gets noreply identity", () => {
@@ -108,7 +119,7 @@ test("cleanRecord keeps dependencies (camp-tools#20 records)", () => {
   const text = appendRelease(ENTRY, {
     ...RECORD, dependencies: { mod_forum: 2024042200 },
   });
-  assert.deepEqual(load(text).releases.at(-1).dependencies,
+  assert.deepEqual(load(text.text).releases.at(-1).dependencies,
     { mod_forum: 2024042200 });
 });
 

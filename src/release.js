@@ -32,15 +32,26 @@ export function cleanRecord(record) {
 }
 
 /**
- * @returns {string|null} the updated YAML text, or null when the tag is
- * already present in this text's ledger (the branch may hold releases
- * main does not have yet — the rolling-PR case).
+ * @returns {{text: string} | {refused: string}} the updated YAML text,
+ * or a refusal code when the tag or the version string is already
+ * present in this text's ledger (the branch may hold releases main
+ * does not have yet — the rolling-PR case).
  */
 export function appendRelease(entryText, record) {
   const entry = load(entryText);
   const clean = cleanRecord(record);
   const releases = entry.releases ?? [];
-  if (releases.some((r) => r?.tag === clean.tag)) return null;
+  if (releases.some((r) => r?.tag === clean.tag)) {
+    return { refused: "tag-already-published" };
+  }
+  // Version strings are permanently unique in camp — advisory
+  // revocation matches the version string, so a repeated version at a
+  // different tag is always an error, usually a re-tag without a
+  // version.php bump (camp-publisher#3, camp-index#268). Loose String()
+  // compare: YAML may parse a bare version like 20.1 as a number.
+  if (releases.some((r) => String(r?.version) === String(clean.version))) {
+    return { refused: "duplicate-version" };
+  }
   entry.releases = [...releases, clean];
   // A verified release is what makes a plugin tier 2 (index-entry
   // schema; RFC §4.4): the first release of a claimed entry carries the
@@ -49,7 +60,7 @@ export function appendRelease(entryText, record) {
   if (entry.tier === 1) entry.tier = 2;
   // Match the Python toolchain's style (yaml.safe_dump sort_keys=False):
   // unindented block lists, 80-column folding.
-  return dump(entry, { sortKeys: false, noArrayIndent: true, lineWidth: 80 });
+  return { text: dump(entry, { sortKeys: false, noArrayIndent: true, lineWidth: 80 }) };
 }
 
 /**
