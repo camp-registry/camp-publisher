@@ -12,9 +12,18 @@
 import { createRemoteJWKSet } from "jose";
 import { load } from "js-yaml";
 import { verifyPublishRequest, PROVIDERS } from "./verify.js";
-import { appendRelease, ensureReleaseBranch, releaseAuthor } from "./release.js";
+import {
+  appendRelease,
+  ensureReleaseBranch,
+  queuedTags,
+  releaseAuthor,
+  supersededComment,
+} from "./release.js";
 import {
   installationToken,
+  verificationConclusion,
+  updatePr,
+  commentPr,
   getBranchSha,
   createBranch,
   forceBranch,
@@ -102,13 +111,26 @@ async function publish(request, env) {
   // survived its merged PR is force-reset to main first — appending to
   // it would stack this release on a stale pre-merge base and open a
   // PR born CONFLICTING, with index-pr unable to run (camp-index#176).
+  // A red PR is never going to merge: a failed tag record cannot pass
+  // on a retry. Reset and let the PR carry the new record alone
+  // (camp-publisher#4).
   const branch = verdict.branch;
-  let pr = await ensureReleaseBranch(branch, {
+  const { pr: openPr, dropped, reset } = await ensureReleaseBranch(branch, {
     getBranchSha: (b) => getBranchSha(env, token, b),
     findOpenPr: (b) => findOpenPr(env, token, b),
     createBranch: (b, sha) => createBranch(env, token, b, sha),
     forceBranch: (b, sha) => forceBranch(env, token, b, sha),
+    verificationFailed: async (p) =>
+      (await verificationConclusion(env, token, p.head.sha)) === "failure",
+    queuedTags: async (b) => {
+      const [onBranch, onMain] = await Promise.all([
+        getFile(env, token, entryPath, b),
+        getFile(env, token, entryPath, "main"),
+      ]);
+      return queuedTags(onBranch?.text ?? null, onMain?.text ?? null);
+    },
   });
+  let pr = openPr;
 
   const file = await getFile(env, token, entryPath, branch);
   if (file === null) {
@@ -139,12 +161,18 @@ async function publish(request, env) {
   await putFile(env, token, entryPath, branch, updated.text, file.sha, title,
     releaseAuthor(entry));
 
+  const body =
+    `Automated release PR via OIDC trusted publishing (camp-index#66) ` +
+    `from ${entry.source} @ ${tag}.\n` +
+    `camp CI will independently rebuild the artifact from the tag and ` +
+    `verify the recorded hashes before this can merge.`;
   if (!pr) {
-    pr = await createPr(env, token, branch, title,
-      `Automated release PR via OIDC trusted publishing (camp-index#66) ` +
-      `from ${entry.source} @ ${tag}.\n` +
-      `camp CI will independently rebuild the artifact from the tag and ` +
-      `verify the recorded hashes before this can merge.`);
+    pr = await createPr(env, token, branch, title, body);
+  } else if (reset) {
+    // The PR followed its branch through the reset; retitle it for the
+    // record it now carries and say what was dropped.
+    await updatePr(env, token, pr.number, { title, body });
+    await commentPr(env, token, pr.number, supersededComment(tag, dropped));
   }
   return json(200, { ok: true, pr: pr.html_url, branch });
 }

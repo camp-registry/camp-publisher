@@ -1,5 +1,5 @@
 // GitHub App plumbing: authenticate as camp-registry-publisher and do
-// the four repository operations the service needs. The App's whole
+// the few repository operations the service needs. The App's whole
 // reach is camp-index (Contents + Pull requests, selected-repo
 // install); it cannot merge, and index-pr independently re-verifies
 // every PR it opens.
@@ -122,4 +122,42 @@ export async function createPr(env, token, branch, title, body) {
   });
   if (!resp.ok) throw new Error(`create pr: HTTP ${resp.status}`);
   return await resp.json();
+}
+
+// Name of index-pr's aggregate job (camp-index .github/workflows/
+// index-pr.yml, job `result`). Its latest conclusion at a PR head is
+// the PR's verdict.
+const VERIFICATION_CHECK = "Index PR verification result";
+
+/** Conclusion of the latest verification run at a commit ("success",
+ * "failure", ...), or null when there is none yet, it is still running,
+ * or the lookup is not permitted (a private index needs checks:read;
+ * the public one is readable with the App's pull access). Null means
+ * "not known to have failed": the caller keeps the plain rolling rule. */
+export async function verificationConclusion(env, token, sha) {
+  const resp = await gh(
+    `/repos/${env.INDEX_REPO}/commits/${sha}/check-runs` +
+      `?check_name=${encodeURIComponent(VERIFICATION_CHECK)}&filter=latest`,
+    token,
+  );
+  if (!resp.ok) return null;
+  const run = ((await resp.json()).check_runs ?? [])[0];
+  if (!run || run.status !== "completed") return null;
+  return run.conclusion ?? null;
+}
+
+export async function updatePr(env, token, number, fields) {
+  const resp = await gh(`/repos/${env.INDEX_REPO}/pulls/${number}`, token, {
+    method: "PATCH",
+    body: JSON.stringify(fields),
+  });
+  if (!resp.ok) throw new Error(`update pr #${number}: HTTP ${resp.status}`);
+}
+
+export async function commentPr(env, token, number, body) {
+  const resp = await gh(`/repos/${env.INDEX_REPO}/issues/${number}/comments`, token, {
+    method: "POST",
+    body: JSON.stringify({ body }),
+  });
+  if (!resp.ok) throw new Error(`comment pr #${number}: HTTP ${resp.status}`);
 }

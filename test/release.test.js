@@ -1,7 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { load } from "js-yaml";
-import { appendRelease, cleanRecord, ensureReleaseBranch, releaseAuthor } from "../src/release.js";
+import {
+  appendRelease,
+  cleanRecord,
+  ensureReleaseBranch,
+  queuedTags,
+  releaseAuthor,
+  supersededComment,
+} from "../src/release.js";
 
 const ENTRY = `component: logstore_xapi
 source: https://github.com/davidpesce/moodle-logstore_xapi
@@ -140,22 +147,78 @@ function branchOps(state) {
 
 test("no branch: created from main, fresh PR wanted", async () => {
   const { calls, ops } = branchOps({ branchSha: null, openPr: null });
-  const pr = await ensureReleaseBranch("release-request/mod_x", ops);
+  const { pr, reset } = await ensureReleaseBranch("release-request/mod_x", ops);
   assert.equal(pr, null);
+  assert.equal(reset, false);
   assert.deepEqual(calls, [["create", "release-request/mod_x", "mainsha"]]);
 });
 
 test("branch with open PR: append untouched (the rolling case)", async () => {
   const open = { number: 42 };
   const { calls, ops } = branchOps({ branchSha: "oldsha", openPr: open });
-  const pr = await ensureReleaseBranch("release-request/mod_x", ops);
+  const { pr, reset } = await ensureReleaseBranch("release-request/mod_x", ops);
   assert.equal(pr, open);
+  assert.equal(reset, false);
   assert.deepEqual(calls, []);
+});
+
+// --- failed-verification reset (camp-publisher#4, camp-index#377) ----------
+
+test("open PR whose verification failed: reset to main, PR kept, queue reported", async () => {
+  const open = { number: 42, head: { sha: "redsha" } };
+  const { calls, ops } = branchOps({ branchSha: "redsha", openPr: open });
+  const asked = [];
+  ops.verificationFailed = async (p) => { asked.push(p.head.sha); return true; };
+  ops.queuedTags = async (b) => { asked.push(b); return ["V1.0.4", "V1.0.4-1"]; };
+  const r = await ensureReleaseBranch("release-request/mod_x", ops);
+  assert.equal(r.pr, open);
+  assert.equal(r.reset, true);
+  assert.deepEqual(r.dropped, ["V1.0.4", "V1.0.4-1"]);
+  assert.deepEqual(calls, [["force", "release-request/mod_x", "mainsha"]]);
+  // the queue is read BEFORE the reset destroys it
+  assert.deepEqual(asked, ["redsha", "release-request/mod_x"]);
+});
+
+test("open PR green or still verifying: plain rolling append", async () => {
+  const open = { number: 42, head: { sha: "sha" } };
+  const { calls, ops } = branchOps({ branchSha: "sha", openPr: open });
+  ops.verificationFailed = async () => false;
+  ops.queuedTags = async () => { throw new Error("must not be read"); };
+  const r = await ensureReleaseBranch("release-request/mod_x", ops);
+  assert.equal(r.pr, open);
+  assert.equal(r.reset, false);
+  assert.deepEqual(r.dropped, []);
+  assert.deepEqual(calls, []);
+});
+
+test("ops without the verdict hooks behave as before (rehearsal / private index)", async () => {
+  const open = { number: 42 };
+  const { calls, ops } = branchOps({ branchSha: "sha", openPr: open });
+  const r = await ensureReleaseBranch("release-request/mod_x", ops);
+  assert.equal(r.pr, open);
+  assert.deepEqual(calls, []);
+});
+
+test("queuedTags: tags on the branch beyond main, by tag string", () => {
+  const main = "releases:\n- version: 1.0.3\n  tag: v1.0.3\n";
+  const branch = main + "- version: 1.0.4\n  tag: v1.0.4\n- version: 1.0.5\n  tag: v1.0.5\n";
+  assert.deepEqual(queuedTags(branch, main), ["v1.0.4", "v1.0.5"]);
+  assert.deepEqual(queuedTags(branch, null), ["v1.0.3", "v1.0.4", "v1.0.5"]);
+  assert.deepEqual(queuedTags(main, main), []);
+  assert.deepEqual(queuedTags(null, main), []);
+});
+
+test("superseded comment names the new tag and every dropped tag", () => {
+  const c = supersededComment("V1.0.5", ["V1.0.4", "V1.0.4-1"]);
+  assert.match(c, /reset to main before adding V1\.0\.5/);
+  assert.match(c, /`V1\.0\.4`, `V1\.0\.4-1`/);
+  assert.match(c, /camp-publisher#4/);
+  assert.match(supersededComment("V1.0.5", []), /never published: none\./);
 });
 
 test("stale survivor of a merged PR: force-reset to main (camp-index#176)", async () => {
   const { calls, ops } = branchOps({ branchSha: "stalesha", openPr: null });
-  const pr = await ensureReleaseBranch("release-request/mod_x", ops);
+  const { pr } = await ensureReleaseBranch("release-request/mod_x", ops);
   assert.equal(pr, null);
   assert.deepEqual(calls, [["force", "release-request/mod_x", "mainsha"]]);
 });

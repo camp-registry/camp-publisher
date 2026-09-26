@@ -23,6 +23,9 @@ credential holder in the flow — opens the release PR on camp-index.
    camp-index only), it appends the release record to the entry on a
    rolling `release-request/<component>` branch and opens (or updates)
    the PR. The maintainer is the git author; the App is the committer.
+   If the open PR's verification has failed, the branch is reset to
+   main first and the PR carries the new record alone; a PR comment
+   lists what was dropped (camp-publisher#4).
 4. Unchanged from every other path: camp CI independently rebuilds the
    artifact from the public tag and verifies the record before a human
    merges.

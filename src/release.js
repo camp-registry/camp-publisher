@@ -74,23 +74,65 @@ export function appendRelease(entryText, record) {
  *
  *   no branch            -> create from main            (fresh PR later)
  *   branch + open PR     -> append on top               (the rolling case)
+ *   branch + open PR whose verification FAILED
+ *                        -> force-reset to main first; the PR follows
+ *                           its branch and carries the new record alone
+ *                           (camp-publisher#4)
  *   branch, no open PR   -> force-reset to main first   (stale survivor)
  *
+ * A record whose tag failed verification can never pass (tags are
+ * immutable), so appending behind it only queues good releases behind a
+ * permanent red (camp-index#377). The reset drops every record the
+ * branch held beyond main; the caller reports them on the PR so a
+ * release that failed on a transient error can be re-dispatched at its
+ * tag. Unknown verdicts (no run yet, still running, lookup refused)
+ * keep the plain rolling rule.
+ *
  * ops: { getBranchSha(branch), findOpenPr(branch),
- *        createBranch(branch, sha), forceBranch(branch, sha) }
- * @returns the open PR to keep appending to, or null when the caller
- * should open a fresh one after its write.
+ *        createBranch(branch, sha), forceBranch(branch, sha),
+ *        verificationFailed(pr)?, queuedTags(branch)? }
+ * @returns {{pr, dropped, reset}} pr = the open PR to keep appending to
+ * (null: open a fresh one after the write); dropped = tags removed by a
+ * failed-verification reset (empty otherwise); reset = that happened.
  */
 export async function ensureReleaseBranch(branch, ops) {
   const branchSha = await ops.getBranchSha(branch);
   if (branchSha === null) {
     await ops.createBranch(branch, await ops.getBranchSha("main"));
-    return null;
+    return { pr: null, dropped: [], reset: false };
   }
   const pr = await ops.findOpenPr(branch);
-  if (pr) return pr;
+  if (pr) {
+    if (ops.verificationFailed && (await ops.verificationFailed(pr))) {
+      const dropped = ops.queuedTags ? await ops.queuedTags(branch) : [];
+      await ops.forceBranch(branch, await ops.getBranchSha("main"));
+      return { pr, dropped, reset: true };
+    }
+    return { pr, dropped: [], reset: false };
+  }
   await ops.forceBranch(branch, await ops.getBranchSha("main"));
-  return null;
+  return { pr: null, dropped: [], reset: false };
+}
+
+/** Tags a release branch holds beyond main: what a failed-verification
+ * reset drops. Either text may be null (entry absent on that ref). */
+export function queuedTags(branchText, mainText) {
+  const tags = (text) =>
+    new Set(((text ? load(text) : null)?.releases ?? []).map((r) => String(r?.tag)));
+  const onMain = tags(mainText);
+  return [...tags(branchText)].filter((t) => !onMain.has(t));
+}
+
+/** PR comment left after a failed-verification reset: what happened,
+ * what was dropped, and what the author does next. */
+export function supersededComment(tag, dropped) {
+  const list = dropped.length ? dropped.map((t) => `\`${t}\``).join(", ") : "none";
+  return [
+    `Verification failed on this PR at its previous head, so the branch was reset to main before adding ${tag}. The PR now carries only ${tag}.`,
+    `Dropped from the branch, never published: ${list}.`,
+    "A tag is immutable, so a record that failed verification cannot pass on a retry; if a dropped release should still be published, fix the source and tag a new version. If a dropped release failed only on a transient error, re-run its release workflow at that tag and it is queued here again.",
+    "(camp-publisher#4)",
+  ].join("\n\n");
 }
 
 /** Commit author for the release act: the entry's first maintainer, so
