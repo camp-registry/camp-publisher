@@ -17,7 +17,7 @@ import {
   ensureReleaseBranch,
   queuedTags,
   releaseAuthor,
-  supersededComment,
+  settleReleasePr,
 } from "./release.js";
 import {
   installationToken,
@@ -112,10 +112,10 @@ async function publish(request, env) {
   // it would stack this release on a stale pre-merge base and open a
   // PR born CONFLICTING, with index-pr unable to run (camp-index#176).
   // A red PR is never going to merge: a failed tag record cannot pass
-  // on a retry. Reset and let the PR carry the new record alone
-  // (camp-publisher#4).
+  // on a retry. Reset and carry the new record alone (camp-publisher#4)
+  // on a fresh PR: the reset closes the red one (camp-publisher#5).
   const branch = verdict.branch;
-  const { pr: openPr, dropped, reset } = await ensureReleaseBranch(branch, {
+  const { pr: openPr, previousPr, dropped, reset } = await ensureReleaseBranch(branch, {
     getBranchSha: (b) => getBranchSha(env, token, b),
     findOpenPr: (b) => findOpenPr(env, token, b),
     createBranch: (b, sha) => createBranch(env, token, b, sha),
@@ -166,14 +166,15 @@ async function publish(request, env) {
     `from ${entry.source} @ ${tag}.\n` +
     `camp CI will independently rebuild the artifact from the tag and ` +
     `verify the recorded hashes before this can merge.`;
-  if (!pr) {
-    pr = await createPr(env, token, branch, title, body);
-  } else if (reset) {
-    // The PR followed its branch through the reset; retitle it for the
-    // record it now carries and say what was dropped.
-    await updatePr(env, token, pr.number, { title, body });
-    await commentPr(env, token, pr.number, supersededComment(tag, dropped));
-  }
+  pr = await settleReleasePr(
+    { pr, previousPr, dropped, reset, tag, title, body },
+    {
+      findOpenPr: () => findOpenPr(env, token, branch),
+      createPr: () => createPr(env, token, branch, title, body),
+      updatePr: (n, fields) => updatePr(env, token, n, fields),
+      commentPr: (n, text) => commentPr(env, token, n, text),
+    },
+  );
   return json(200, { ok: true, pr: pr.html_url, branch });
 }
 

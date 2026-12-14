@@ -8,6 +8,8 @@ import {
   queuedTags,
   releaseAuthor,
   supersededComment,
+  closedByResetComment,
+  settleReleasePr,
 } from "../src/release.js";
 
 const ENTRY = `component: logstore_xapi
@@ -164,14 +166,17 @@ test("branch with open PR: append untouched (the rolling case)", async () => {
 
 // --- failed-verification reset (camp-publisher#4, camp-index#377) ----------
 
-test("open PR whose verification failed: reset to main, PR kept, queue reported", async () => {
+test("open PR whose verification failed: reset to main, fresh PR wanted, queue reported", async () => {
   const open = { number: 42, head: { sha: "redsha" } };
   const { calls, ops } = branchOps({ branchSha: "redsha", openPr: open });
   const asked = [];
   ops.verificationFailed = async (p) => { asked.push(p.head.sha); return true; };
   ops.queuedTags = async (b) => { asked.push(b); return ["V1.0.4", "V1.0.4-1"]; };
   const r = await ensureReleaseBranch("release-request/mod_x", ops);
-  assert.equal(r.pr, open);
+  // the reset closes the red PR on GitHub, so it cannot carry the new
+  // record (camp-publisher#5)
+  assert.equal(r.pr, null);
+  assert.equal(r.previousPr, open);
   assert.equal(r.reset, true);
   assert.deepEqual(r.dropped, ["V1.0.4", "V1.0.4-1"]);
   assert.deepEqual(calls, [["force", "release-request/mod_x", "mainsha"]]);
@@ -186,6 +191,7 @@ test("open PR green or still verifying: plain rolling append", async () => {
   ops.queuedTags = async () => { throw new Error("must not be read"); };
   const r = await ensureReleaseBranch("release-request/mod_x", ops);
   assert.equal(r.pr, open);
+  assert.equal(r.previousPr, null);
   assert.equal(r.reset, false);
   assert.deepEqual(r.dropped, []);
   assert.deepEqual(calls, []);
@@ -208,12 +214,34 @@ test("queuedTags: tags on the branch beyond main, by tag string", () => {
   assert.deepEqual(queuedTags(null, main), []);
 });
 
-test("superseded comment names the new tag and every dropped tag", () => {
-  const c = supersededComment("V1.0.5", ["V1.0.4", "V1.0.4-1"]);
-  assert.match(c, /reset to main before adding V1\.0\.5/);
+test("superseded comment names the new tag, the closed PR and every dropped tag", () => {
+  const c = supersededComment("V1.0.5", ["V1.0.4", "V1.0.4-1"], 42);
+  assert.match(c, /Verification failed on #42/);
+  assert.match(c, /reset to main before adding V1\.0\.5, and GitHub closed #42/);
   assert.match(c, /`V1\.0\.4`, `V1\.0\.4-1`/);
-  assert.match(c, /camp-publisher#4/);
-  assert.match(supersededComment("V1.0.5", []), /never published: none\./);
+  assert.match(c, /camp-publisher#4, camp-publisher#5/);
+  assert.match(supersededComment("V1.0.5", [], 42), /never published: none\./);
+});
+
+test("superseded comment never lists the tag being published as dropped (#5)", () => {
+  // camp-index#1003: V503.0.1 re-run after failing was reported as both
+  // carried and dropped
+  const c = supersededComment("V503.0.1", ["V503.0.1"], 1002);
+  assert.match(c, /never published: none\./);
+  const d = supersededComment("V2", ["V1", "V2"], 7);
+  assert.match(d, /never published: `V1`\./);
+});
+
+test("superseded comment without a replaced PR keeps the same-PR wording", () => {
+  const c = supersededComment("V1.0.5", ["V1.0.4"]);
+  assert.match(c, /failed on this PR at its previous head/);
+  assert.doesNotMatch(c, /GitHub closed/);
+});
+
+test("closed-by-reset comment points to the successor PR", () => {
+  const c = closedByResetComment("V503.0.1-3", 1030);
+  assert.match(c, /continues in #1030/);
+  assert.match(c, /camp-publisher#5/);
 });
 
 test("stale survivor of a merged PR: force-reset to main (camp-index#176)", async () => {
@@ -221,4 +249,59 @@ test("stale survivor of a merged PR: force-reset to main (camp-index#176)", asyn
   const { pr } = await ensureReleaseBranch("release-request/mod_x", ops);
   assert.equal(pr, null);
   assert.deepEqual(calls, [["force", "release-request/mod_x", "mainsha"]]);
+});
+
+// --- PR after the write (camp-publisher#5) ---------------------------------
+
+function prOps(openAfterReset) {
+  const calls = [];
+  return {
+    calls,
+    ops: {
+      findOpenPr: async () => { calls.push(["find"]); return openAfterReset; },
+      createPr: async () => { calls.push(["create"]); return { number: 1030, html_url: "u/1030" }; },
+      updatePr: async (n, f) => calls.push(["update", n, f.title]),
+      commentPr: async (n, text) => calls.push(["comment", n, text]),
+    },
+  };
+}
+const STATE = { tag: "V503.0.1-3", title: "t", body: "b" };
+
+test("reset closed the red PR: a fresh PR opens, both PRs get a comment (camp-index#1004)", async () => {
+  const { calls, ops } = prOps(null);
+  const pr = await settleReleasePr(
+    { ...STATE, pr: null, previousPr: { number: 1004 }, dropped: ["V503.0.1-2"], reset: true }, ops);
+  assert.equal(pr.number, 1030);
+  assert.deepEqual(calls.map((c) => c.slice(0, 2)),
+    [["find"], ["create"], ["comment", 1030], ["comment", 1004]]);
+  assert.match(calls[2][2], /GitHub closed #1004/);
+  assert.match(calls[2][2], /`V503\.0\.1-2`/);
+  assert.match(calls[3][2], /continues in #1030/);
+});
+
+test("reset left the red PR open: it is reused and retitled, one comment", async () => {
+  const still = { number: 1004, html_url: "u/1004" };
+  const { calls, ops } = prOps(still);
+  const pr = await settleReleasePr(
+    { ...STATE, pr: null, previousPr: { number: 1004 }, dropped: ["V503.0.1-2"], reset: true }, ops);
+  assert.equal(pr, still);
+  assert.deepEqual(calls.map((c) => c.slice(0, 2)), [["find"], ["update", 1004], ["comment", 1004]]);
+  assert.match(calls[2][2], /failed on this PR at its previous head/);
+});
+
+test("no reset, no PR: one fresh PR, no lookup, no comments", async () => {
+  const { calls, ops } = prOps({ number: 9 });
+  const pr = await settleReleasePr(
+    { ...STATE, pr: null, previousPr: null, dropped: [], reset: false }, ops);
+  assert.equal(pr.number, 1030);
+  assert.deepEqual(calls, [["create"]]);
+});
+
+test("rolling append on an open PR: nothing to do", async () => {
+  const open = { number: 42 };
+  const { calls, ops } = prOps(null);
+  const pr = await settleReleasePr(
+    { ...STATE, pr: open, previousPr: null, dropped: [], reset: false }, ops);
+  assert.equal(pr, open);
+  assert.deepEqual(calls, []);
 });

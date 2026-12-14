@@ -75,9 +75,11 @@ export function appendRelease(entryText, record) {
  *   no branch            -> create from main            (fresh PR later)
  *   branch + open PR     -> append on top               (the rolling case)
  *   branch + open PR whose verification FAILED
- *                        -> force-reset to main first; the PR follows
- *                           its branch and carries the new record alone
- *                           (camp-publisher#4)
+ *                        -> force-reset to main first; fresh PR later
+ *                           (camp-publisher#4). The reset leaves the
+ *                           branch equal to main, and GitHub closes the
+ *                           PR right then, so it cannot carry the new
+ *                           record (camp-publisher#5).
  *   branch, no open PR   -> force-reset to main first   (stale survivor)
  *
  * A record whose tag failed verification can never pass (tags are
@@ -91,27 +93,29 @@ export function appendRelease(entryText, record) {
  * ops: { getBranchSha(branch), findOpenPr(branch),
  *        createBranch(branch, sha), forceBranch(branch, sha),
  *        verificationFailed(pr)?, queuedTags(branch)? }
- * @returns {{pr, dropped, reset}} pr = the open PR to keep appending to
- * (null: open a fresh one after the write); dropped = tags removed by a
- * failed-verification reset (empty otherwise); reset = that happened.
+ * @returns {{pr, previousPr, dropped, reset}} pr = the open PR to keep
+ * appending to (null: open a fresh one after the write); previousPr =
+ * the failed PR a reset closed (null otherwise); dropped = tags removed
+ * by a failed-verification reset (empty otherwise); reset = that
+ * happened.
  */
 export async function ensureReleaseBranch(branch, ops) {
   const branchSha = await ops.getBranchSha(branch);
   if (branchSha === null) {
     await ops.createBranch(branch, await ops.getBranchSha("main"));
-    return { pr: null, dropped: [], reset: false };
+    return { pr: null, previousPr: null, dropped: [], reset: false };
   }
   const pr = await ops.findOpenPr(branch);
   if (pr) {
     if (ops.verificationFailed && (await ops.verificationFailed(pr))) {
       const dropped = ops.queuedTags ? await ops.queuedTags(branch) : [];
       await ops.forceBranch(branch, await ops.getBranchSha("main"));
-      return { pr, dropped, reset: true };
+      return { pr: null, previousPr: pr, dropped, reset: true };
     }
-    return { pr, dropped: [], reset: false };
+    return { pr, previousPr: null, dropped: [], reset: false };
   }
   await ops.forceBranch(branch, await ops.getBranchSha("main"));
-  return { pr: null, dropped: [], reset: false };
+  return { pr: null, previousPr: null, dropped: [], reset: false };
 }
 
 /** Tags a release branch holds beyond main: what a failed-verification
@@ -123,16 +127,58 @@ export function queuedTags(branchText, mainText) {
   return [...tags(branchText)].filter((t) => !onMain.has(t));
 }
 
-/** PR comment left after a failed-verification reset: what happened,
- * what was dropped, and what the author does next. */
-export function supersededComment(tag, dropped) {
-  const list = dropped.length ? dropped.map((t) => `\`${t}\``).join(", ") : "none";
+/** Comment on the PR that carries a release after a failed-verification
+ * reset: what happened, what was dropped, and what the author does
+ * next. The tag being published is never listed as dropped: a re-run
+ * at a tag that was queued puts it straight back (camp-publisher#5). */
+export function supersededComment(tag, dropped, previousNumber = null) {
+  const gone = dropped.filter((t) => t !== tag);
+  const list = gone.length ? gone.map((t) => `\`${t}\``).join(", ") : "none";
+  const what = previousNumber === null
+    ? `Verification failed on this PR at its previous head, so the release branch was reset to main before adding ${tag}. This PR now carries only ${tag}.`
+    : `Verification failed on #${previousNumber}, so the release branch was reset to main before adding ${tag}, and GitHub closed #${previousNumber}. This PR carries only ${tag}.`;
   return [
-    `Verification failed on this PR at its previous head, so the branch was reset to main before adding ${tag}. The PR now carries only ${tag}.`,
+    what,
     `Dropped from the branch, never published: ${list}.`,
-    "A tag is immutable, so a record that failed verification cannot pass on a retry; if a dropped release should still be published, fix the source and tag a new version. If a dropped release failed only on a transient error, re-run its release workflow at that tag and it is queued here again.",
-    "(camp-publisher#4)",
+    "A tag is immutable, so a record that failed verification on its content cannot pass on a retry; if a dropped release should still be published, fix the source and tag a new version. If a dropped release failed only on a transient error, re-run its release workflow at that tag and it is queued again.",
+    "(camp-publisher#4, camp-publisher#5)",
   ].join("\n\n");
+}
+
+/** Comment on the failed PR a reset closed, pointing to its successor. */
+export function closedByResetComment(tag, nextNumber) {
+  return `Verification failed on this PR, so the release branch was reset to main before adding ${tag}. The reset closed this PR; ${tag} continues in #${nextNumber}. (camp-publisher#5)`;
+}
+
+/**
+ * After the record is written: make sure an open PR carries the branch,
+ * and after a failed-verification reset say what happened on both PRs.
+ * GitHub normally closes the red PR during the reset (its head equalled
+ * main for a moment); should it still be open, it is reused, because a
+ * second PR for the same branch would be refused (camp-publisher#5).
+ *
+ * state: the ensureReleaseBranch result plus { tag, title, body }.
+ * ops: { findOpenPr(), createPr(), updatePr(n, fields), commentPr(n, text) }
+ * @returns the open PR that carries the release
+ */
+export async function settleReleasePr(state, ops) {
+  const { previousPr, dropped, reset, tag, title, body } = state;
+  let pr = state.pr;
+  if (!pr && reset) pr = await ops.findOpenPr();
+  if (!pr) {
+    pr = await ops.createPr();
+  } else if (reset) {
+    await ops.updatePr(pr.number, { title, body });
+  }
+  if (reset) {
+    const replaced = previousPr.number !== pr.number;
+    await ops.commentPr(pr.number,
+      supersededComment(tag, dropped, replaced ? previousPr.number : null));
+    if (replaced) {
+      await ops.commentPr(previousPr.number, closedByResetComment(tag, pr.number));
+    }
+  }
+  return pr;
 }
 
 /** Commit author for the release act: the entry's first maintainer, so
