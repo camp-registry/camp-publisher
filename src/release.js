@@ -9,12 +9,20 @@ import { load, dump } from "js-yaml";
 // Schema order of a release record (index-entry.schema.json). Unknown
 // keys are dropped, not rejected: the record is untrusted input and
 // index-pr re-verifies content; shape policing here is hygiene.
-const RECORD_KEYS = [
+//
+// This list must carry every field the schema allows. A field camp-tools
+// adds to the record and this list lacks is removed from every release
+// without an error: supported-range and maturity were lost that way from
+// 2026-10-03 to 2026-12-23. camp-tools has a test that fails when the two
+// drift (tests/test_release_record_fields.py).
+export const RECORD_KEYS = [
   "version",
   "tag",
   "commit",
   "moodle-version",
   "supported-moodle",
+  "supported-range",
+  "maturity",
   "php-min",
   "dependencies",
   "zip-sha256",

@@ -82,6 +82,20 @@ test("unknown record keys are dropped, known order preserved", () => {
   ]);
 });
 
+test("cleanRecord keeps supported-range and maturity (camp-tools#64, #67)", () => {
+  const sent = { ...RECORD, "supported-range": [405, 503], maturity: "beta" };
+  const clean = cleanRecord(sent);
+  assert.deepEqual(clean["supported-range"], [405, 503]);
+  assert.equal(clean.maturity, "beta");
+  assert.deepEqual(Object.keys(clean), [
+    "version", "tag", "commit", "moodle-version", "supported-moodle",
+    "supported-range", "maturity", "zip-sha256", "published", "released",
+  ]);
+  const written = load(appendRelease(ENTRY, sent).text).releases.at(-1);
+  assert.deepEqual(written["supported-range"], [405, 503]);
+  assert.equal(written.maturity, "beta");
+});
+
 test("record cannot touch anything but releases", () => {
   const out = appendRelease(ENTRY, { ...RECORD, tier: 3 });
   const entry = load(out.text);
