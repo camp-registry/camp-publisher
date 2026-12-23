@@ -96,6 +96,15 @@ test("cleanRecord keeps supported-range and maturity (camp-tools#64, #67)", () =
   assert.equal(written.maturity, "beta");
 });
 
+test("cleanRecord keeps the build field (camp-tools#93)", () => {
+  const sent = { ...RECORD, build: { composer: "2.11.4" } };
+  assert.deepEqual(cleanRecord(sent).build, { composer: "2.11.4" });
+  const keys = Object.keys(cleanRecord(sent));
+  assert.equal(keys[keys.indexOf("build") + 1], "zip-sha256");
+  assert.deepEqual(load(appendRelease(ENTRY, sent).text).releases.at(-1).build,
+    { composer: "2.11.4" });
+});
+
 test("record cannot touch anything but releases", () => {
   const out = appendRelease(ENTRY, { ...RECORD, tier: 3 });
   const entry = load(out.text);

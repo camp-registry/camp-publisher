@@ -25,6 +25,7 @@ export const RECORD_KEYS = [
   "maturity",
   "php-min",
   "dependencies",
+  "build",
   "zip-sha256",
   "listing-sha256",
   "published",
